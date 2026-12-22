@@ -54,26 +54,9 @@ IGNORED = {0x30: 4, 0x33: 6, 0x34: 0, 0x35: 1, 0x37: 2, 0x44: 2, 0x51: 1, 0x53: 
            0xEF: 3, 0xF2: 1, 0xF6: 3, 0xF7: 1}
 
 
-# Sim addition (this fork): the same SPI2 bus also carries an XPT2046-style resistive touch controller with its own
-# chip select (peer line 3, active low). 3-byte exchanges: command, then the 12-bit result in bits 14..3 of the next
-# two bytes (XPT2046 datasheet, section 'Digital interface'). Commands: 0xB1 = Z1 pressure, 0xD1 = X, 0x91 = Y.
-# MODELED SIMPLIFICATION: the finger is a script of segments in absolute virtual time (start ms, end ms, x0, y0, x1, y1;
-# straight line between the ends, pixels of the 320x240 landscape picture), raw = pixel scaled to 0..4095 with no
-# calibration offset or noise, pressure a constant 0x600 while a segment is active.
-TOUCH_SCRIPT = [
-    (2000, 2300, 160, 20, 160, 20),
-    (4500, 4800, 265, 20, 265, 20),
-    (7000, 7600, 160, 200, 160, 70),
-    (10500, 10800, 55, 20, 55, 20),
-]
-
-
 class Slave:
     def __init__(self, ctx):
         self.ctx = ctx
-        self.tcs = 1
-        self.tbyte = 0
-        self.tcmd = 0
         self.ram = array("H", bytes(2 * W * H))
         self.dc = 0
         self.stream = array("H")
@@ -122,31 +105,8 @@ class Slave:
             self.ctx.warning("DIAG %s: %s" % (code, msg))
 
     # --- host callbacks ----------------------------------------------------------------------
-    def finger(self):
-        now = self.ctx.now_us / 1000
-        for t0, t1, x0, y0, x1, y1 in TOUCH_SCRIPT:
-            if t0 <= now < t1:
-                f = (now - t0) / (t1 - t0)
-                return x0 + (x1 - x0) * f, y0 + (y1 - y0) * f
-        return None
-
-    def touch_byte(self, b):
-        i, self.tbyte = self.tbyte, self.tbyte + 1
-        if i == 0:
-            self.tcmd = b
-            return 0
-        p = self.finger()
-        v = 0
-        if p is not None:
-            v = {0xB1: 0x600, 0xD1: int(p[0] * 4095 / 319), 0x91: int(p[1] * 4095 / 239)}.get(self.tcmd, 0)
-        v <<= 3
-        return (v >> 8) & 0xFF if i == 1 else v & 0xFF
-
     def on_gpio(self, line, level):
-        if line == 3:
-            self.tcs = 1 if level else 0
-            self.tbyte = 0
-        elif line == 1:
+        if line == 1:
             self.dc = 1 if level else 0
         elif line == 2:
             if not level:
@@ -166,8 +126,6 @@ class Slave:
         pass
 
     def on_transmit(self, b):
-        if not self.tcs:
-            return self.touch_byte(b)
         if self.in_reset:
             return 0
         self.stream.append((self.dc << 8) | b)
